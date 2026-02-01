@@ -2,6 +2,10 @@ import os, argparse
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from prompts import system_prompt
+from functions.call_function import available_functions, call_function
+import time
+time.sleep(20)
 
 def main():
     load_dotenv()
@@ -18,8 +22,9 @@ def main():
     messages = [types.Content(role="user", parts=[types.Part(text=args.user_prompt)])]
 
     response = client.models.generate_content(
-    model="gemini-2.5-flash",
-    contents=messages
+    model="gemini-2.5-flash-lite",
+    contents=messages,
+    config=types.GenerateContentConfig(tools=[available_functions],system_instruction=system_prompt,temperature=0)
     )
 
     if response.usage_metadata is None:
@@ -30,7 +35,39 @@ def main():
         print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
         print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
 
-    print(f"Response: {response.text}")
+    first_candidate = response.candidates[0]
+    function_calls = [
+        part.function_call 
+        for part in first_candidate.content.parts 
+        if part.function_call is not None
+    ]
+
+    function_results_parts = [] # List to store results for later
+
+    if function_calls:
+        for function_call in function_calls:
+            # 1. Call the function
+            function_call_result = call_function(function_call, verbose=args.verbose)
+
+            # 2. Validation checks
+            if not function_call_result.parts:
+                raise RuntimeError("Function call result returned no parts.")
+            
+            first_part = function_call_result.parts[0]
+            if first_part.function_response is None:
+                raise RuntimeError("Part does not contain a function_response.")
+            
+            if first_part.function_response.response is None:
+                raise RuntimeError("Function response is None.")
+
+            # 3. Store result part
+            function_results_parts.append(first_part)
+
+            # 4. Verbose output
+            if args.verbose:
+                print(f"-> {first_part.function_response.response}")
+    else:
+        print(f"Response: {response.text}")
 
 
 if __name__ == "__main__":
